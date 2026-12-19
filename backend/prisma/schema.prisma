@@ -1,0 +1,229 @@
+// Prisma schema for the Flash Loan Arbitrage Bot.
+// Every network, RPC, DEX, token, pair and strategy knob lives here so the
+// runtime is 100% database-driven: no hardcoded chains, routers or pairs.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+
+model User {
+  id            String    @id @default(cuid())
+  username      String    @unique
+  // scrypt hash: "scrypt$<saltHex>$<derivedKeyHex>"
+  passwordHash  String
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  sessions      Session[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  // sha256 of the bearer token; the raw token is never stored
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Networks, RPCs and private relays
+// ---------------------------------------------------------------------------
+
+enum RpcKind {
+  HTTP
+  WEBSOCKET
+}
+
+model Network {
+  id              String        @id @default(cuid())
+  name            String        @unique // "Base", "Arbitrum One", ...
+  chainId         Int           @unique
+  isActive        Boolean       @default(false) // at most one active network
+  nativeSymbol    String        @default("ETH")
+  explorerUrl     String? // e.g. https://basescan.org
+  flashLoanVault  String? // Balancer V2 Vault / Aave pool address
+  flashLoanKind   String        @default("BALANCER_V2") // BALANCER_V2 | AAVE_V3
+  executorAddress String? // deployed FlashArbExecutor address
+  l1FeeOracle     String? // optional L1 data-fee oracle (e.g. Arbitrum GasPriceOracle)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  rpcEndpoints    RpcEndpoint[]
+  relays          PrivateRelay[]
+  dexs            Dex[]
+  tokens          Token[]
+  pairs           TradingPair[]
+  botConfig       BotConfig?
+  tradeLogs       TradeLog[]
+}
+
+model RpcEndpoint {
+  id          String    @id @default(cuid())
+  networkId   String
+  network     Network   @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  label       String // "Base public", "Alchemy paid", ...
+  url         String
+  kind        RpcKind   @default(HTTP)
+  isPaid      Boolean   @default(false)
+  isActive    Boolean   @default(false) // one active RPC per network + kind
+  lastLatency Int? // ms, from the ping tester
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([networkId, url])
+  @@index([networkId])
+}
+
+model PrivateRelay {
+  id        String   @id @default(cuid())
+  networkId String
+  network   Network  @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  name      String // "Flashbots Protect", "Merkle", ...
+  url       String
+  isEnabled Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([networkId])
+}
+
+// ---------------------------------------------------------------------------
+// DEXs, tokens and pairs
+// ---------------------------------------------------------------------------
+
+model Dex {
+  id          String        @id @default(cuid())
+  networkId   String
+  network     Network       @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  name        String // "Uniswap V3", "Aerodrome", ...
+  protocol    String // V2 | V3 | SOLIDLY
+  router      String
+  factory     String
+  quoter      String? // V3 QuoterV2 / other quote helper
+  feeBps      Int           @default(30) // default pool fee in basis points
+  isActive    Boolean       @default(true)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  pairs       TradingPair[]
+
+  @@unique([networkId, name])
+  @@index([networkId])
+}
+
+model Token {
+  id           String        @id @default(cuid())
+  networkId    String
+  network      Network       @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  address      String // lowercased ERC-20 address
+  symbol       String // fetched from chain
+  name         String?
+  decimals     Int // fetched from chain
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  pairAsBase      TradingPair[] @relation("tokenIn")
+  pairAsQuote     TradingPair[] @relation("tokenOut")
+
+  @@unique([networkId, address])
+  @@index([networkId])
+}
+
+model TradingPair {
+  id         String   @id @default(cuid())
+  networkId  String
+  network    Network  @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  dexId      String
+  dex        Dex      @relation(fields: [dexId], references: [id], onDelete: Cascade)
+  tokenInId  String
+  tokenIn    Token    @relation("tokenIn", fields: [tokenInId], references: [id], onDelete: Cascade)
+  tokenOutId String
+  tokenOut   Token    @relation("tokenOut", fields: [tokenOutId], references: [id], onDelete: Cascade)
+  poolAddress String? // pool / lp address when known
+  feeBps     Int      @default(30)
+  v3Fee      Int      @default(0) // Uniswap V3 tier in hundredths of a bip (0 for non-V3)
+  isStable   Boolean  @default(false) // Solidly-style stable vs volatile pool
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([dexId, tokenInId, tokenOutId, isStable, v3Fee])
+  @@index([networkId])
+}
+
+// ---------------------------------------------------------------------------
+// Strategy configuration (one row per network)
+// ---------------------------------------------------------------------------
+
+model BotConfig {
+  id                 String   @id @default(cuid())
+  networkId          String   @unique
+  network            Network  @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  isRunning          Boolean  @default(false)
+  dryRun             Boolean  @default(true) // paper trading until explicitly turned off
+  minProfitUsd       Float    @default(0.5)
+  maxGasPriceGwei    Float    @default(50)
+  maxSlippageBps     Int      @default(100) // 1%
+  maxHops            Int      @default(3) // 2, 3 or 4
+  tradeSizeWei       String   @default("10000000000000000") // 0.01 ETH, decimal string
+  simulationOnly     Boolean  @default(true)
+  cooldownMs         Int      @default(500)
+  updatedAt          DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Key/value settings (encrypted wallet key, misc runtime state)
+// ---------------------------------------------------------------------------
+
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Execution log
+// ---------------------------------------------------------------------------
+
+enum TradeStatus {
+  OPPORTUNITY // found during scan
+  SIMULATED // eth_call succeeded, not sent
+  SKIPPED // unprofitable or below threshold
+  SUBMITTED // tx sent (public or private relay)
+  CONFIRMED
+  REVERTED
+  FAILED
+}
+
+model TradeLog {
+  id           String      @id @default(cuid())
+  networkId    String
+  network      Network     @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  status       TradeStatus @default(OPPORTUNITY)
+  path         String // JSON-encoded route summary
+  loanToken    String? // loan token address, for realized-profit measurement
+  expectedProfit String? // wei, decimal string
+  realizedProfit String? // wei, decimal string
+  gasPriceGwei Float?
+  gasUsed      Int?
+  txHash       String?
+  blockNumber  Int?
+  error        String?
+  dryRun       Boolean     @default(true)
+  createdAt    DateTime    @default(now())
+
+  @@index([networkId, createdAt])
+}

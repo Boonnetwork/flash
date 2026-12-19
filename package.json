@@ -1,0 +1,27 @@
+{
+  "name": "flash-arb-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "contracts",
+    "frontend"
+  ],
+  "scripts": {
+    "dev:backend": "npm run dev --workspace backend",
+    "dev:frontend": "npm run dev --workspace frontend",
+    "build:backend": "npm run build --workspace backend",
+    "build:frontend": "npm run build --workspace frontend",
+    "build": "npm run build:backend && npm run contracts:test && npm run build:frontend",
+    "test": "npm run contracts:test",
+    "contracts:test": "npm test --workspace contracts",
+    "contracts:compile": "npm run compile --workspace contracts",
+    "db:generate": "npm run db:generate --workspace backend",
+    "db:push": "npm run db:push --workspace backend",
+    "db:seed": "npm run db:seed --workspace backend",
+    "db:studio": "npm run db:studio --workspace backend"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

@@ -1,0 +1,36 @@
+# dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# env & secrets
+.env
+.env.*
+!.env.example
+
+# database
+*.db
+*.db-journal
+*.sqlite
+prisma/dev.db*
+
+# build output
+dist/
+build/
+.next/
+out/
+.turbo/
+
+# contracts (Foundry)
+contracts/out/
+contracts/cache/
+contracts/broadcast/
+# contracts (Hardhat)
+contracts/artifacts/
+contracts/typechain-types/
+contracts/cache/
+
+# logs & misc
+*.log
+.DS_Store
+coverage/
